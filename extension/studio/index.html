@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#16191c">
+<title>Poof practice studio</title>
+<link rel="icon" href="../icons/32.png">
+<link rel="stylesheet" href="studio.css">
+</head>
+<body>
+<main>
+  <section class="stage" aria-label="Camera preview">
+    <div class="screen">
+      <video id="view" autoplay playsinline muted></video>
+      <div id="empty">
+        <h1>Practise your exit</h1>
+        <p>Your camera picture stays on this computer. Nothing is uploaded.</p>
+        <button id="start" type="button">Turn on camera</button>
+        <p id="problem" role="alert"></p>
+      </div>
+    </div>
+    <div class="bar">
+      <label>Camera <select id="cams" disabled><option>Not started</option></select></label>
+      <label><input id="mirror" type="checkbox" checked> Mirror my view</label>
+      <span class="gap"></span>
+      <button id="record" type="button" disabled>Record a clip</button>
+      <button id="full" type="button" disabled>Full screen</button>
+    </div>
+  </section>
+  <aside>
+    <div class="brand"><img src="../icons/48.png" alt="" width="28" height="28"><strong>Poof</strong></div>
+    <div id="controls"></div>
+    <details>
+      <summary>Use it in a real call</summary>
+      <ol>
+        <li>Open Google Meet, Zoom, Teams, Jitsi or Discord <b>in this browser</b>. The desktop apps can’t load extensions.</li>
+        <li>Turn your camera on. The Poof panel appears by itself.</li>
+        <li>Save your empty room before you join, then press Vanish when it’s time.</li>
+      </ol>
+      <p>If a call was already open when you installed Poof, reload that tab once.</p>
+    </details>
+  </aside>
+</main>
+<script src="../core/effects.js"></script>
+<script src="../core/engine.js"></script>
+<script src="../page/hook.js"></script>
+<script src="../core/sound.js"></script>
+<script src="../core/controls.js"></script>
+<script src="studio.js"></script>
+</body>
+</html>

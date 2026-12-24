@@ -1,0 +1,5 @@
+*.zip
+test/cam.mjpeg
+test/*.pem
+test/out/
+node_modules/

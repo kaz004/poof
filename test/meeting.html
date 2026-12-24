@@ -1,0 +1,11 @@
+<!doctype html><title>Mock meeting</title><body style="background:#202124;color:#fff;font:14px sans-serif">
+<video id=me autoplay muted playsinline width=640 height=360></video><video id=them autoplay muted playsinline width=640 height=360></video>
+<div><button aria-label="Leave call" onclick="window.left=true"><i>call_end</i></button></div>
+<script>
+async function join(){
+  const s=window.s=await navigator.mediaDevices.getUserMedia({video:{width:1280,height:720},audio:true}); me.srcObject=s;
+  const a=window.a=new RTCPeerConnection(),b=new RTCPeerConnection(); a.onicecandidate=e=>e.candidate&&b.addIceCandidate(e.candidate); b.onicecandidate=e=>e.candidate&&a.addIceCandidate(e.candidate);
+  b.ontrack=e=>{ if(e.track.kind=='video') them.srcObject=new MediaStream([e.track]) }; s.getTracks().forEach(t=>a.addTrack(t,s));
+  await a.setLocalDescription(await a.createOffer()); await b.setRemoteDescription(a.localDescription); await b.setLocalDescription(await b.createAnswer()); await a.setRemoteDescription(b.localDescription);
+}
+</script>
