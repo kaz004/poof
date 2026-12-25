@@ -10,7 +10,7 @@
   let mode = 'here', plate = null, plateTime = 0, saving = false, left = false, error = '';
 
   // ---- the helper that finds the person, learns the room and reads hand signs
-  let port = null, ai = 'loading', seen = 0, quality = '', wantReset = false, lastLearn = 0, lastSigns = 0, frameId = 0, waiting = null;
+  let port = null, ai = 'loading', seen = 0, quality = '', wantReset = false, lastLearn = 0, lastSigns = 0, nobody = false, noFill = false, frameId = 0, waiting = null;
   const lane = { see: { id: 0, at: 0 }, hand: { id: 0, at: 0 } }; // one frame at a time each
   const sign = { since: 0, last: 0, hits: 0, armed: true };
   addEventListener('message', e => {
@@ -24,7 +24,7 @@
   const showRoom = m => {
     if (mode === 'leaving' || mode === 'arriving' || saving) { waiting?.plate.close(); waiting = m; return; } // not in the middle of an effect
     const before = plate;
-    plate = m.plate; plateTime = Date.now(); quality = m.quality; ai = 'ready';
+    plate = m.plate; plateTime = Date.now(); quality = m.quality; ai = 'ready'; if (quality !== 'rough') noFill = false;
     for (const { engine } of cams) { engine.setPlate(plate, true); engine.needCheck = false; }
     before?.close?.();
     if (conf.wantLook && !conf.look) { conf.look = conf.wantLook; for (const { engine } of cams) engine.look = conf.look; }
@@ -34,7 +34,7 @@
     ready() { ai = 'learning'; report(); },
     failed(m) { ai = 'failed'; console.warn('[Poof] person detector:', m.error); report(); },
     'signs-failed': m => console.warn('[Poof] hand signs:', m.error),
-    'fill-failed': m => console.warn('[Poof] room fill:', m.error),
+    'fill-failed'(m) { noFill = true; console.warn('[Poof] room fill:', m.error); report(); },
     plate: showRoom,
     moved() { if (mode === 'here') { ai = 'learning'; seen = 0; report(); } },
     person(m) {
@@ -42,7 +42,7 @@
       if (m.error) return console.warn('[Poof] helper:', m.error);
       for (const { engine } of cams) engine.setPerson({ data: m.mask, w: m.w, h: m.h });
     },
-    seen(m) { const s = Math.round(m.seen * 100); if (s !== seen) { seen = s; report(); } },
+    seen(m) { nobody = m.empty; const s = Math.round(m.seen * 100); if (s !== seen) { seen = s; report(); } },
     signs(m) { if (m.id === lane.hand.id) lane.hand.id = 0; watchSigns(m.signs); },
   };
 
@@ -71,7 +71,7 @@
         port.postMessage(msg, list);
       }).catch(() => { if (l.id === id) l.id = 0; });
     };
-    const learn = state === 'here' && now - lastLearn > (ai === 'learning' ? 180 : quality === 'rough' ? 600 : 1500);
+    const learn = state === 'here' && now - lastLearn > (ai === 'learning' ? 180 : nobody ? 300 : quality === 'rough' ? 600 : 1500);
     if ((learn || state === 'leaving' || state === 'arriving' || state === 'here' && look) && free(lane.see)) {
       if (learn) lastLearn = now;
       send(lane.see, learn ? { small: shrink(512), big: shrink(1280) } : { small: shrink(512) });
@@ -86,7 +86,7 @@
   const report = () => {
     const live = [...cams];
     post({
-      type: 'state', catalog, ai, seen, quality, mode, saving, error, plateTime, cams: live.length,
+      type: 'state', catalog, ai, seen, quality, noFill, mode, saving, error, plateTime, cams: live.length,
       hasPlate: !!plate && live.every(c => !c.w || c.engine.plateFits(c.w, c.h)),
       // Almost nothing differed from the saved room: the photo probably has the person in it.
       inPhoto: ai === 'failed' && mode === 'gone' && !!plate && live.some(c => c.engine.plateFits(c.w, c.h) && c.engine.seen < 0.05),

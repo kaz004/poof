@@ -25,6 +25,8 @@ A Chrome and Edge extension that lets you teleport, dissolve or blast off out of
 3. Choose an effect, then hold your hand sign, press **Vanish**, or use Alt + Shift + V.
 4. Do the same to come back.
 
+If you vanish while Poof is still drawing the part behind you, it finishes first and then vanishes by itself. Press **Vanish now** to go at once.
+
 In a call, the Poof panel appears when your camera turns on. If the call was open before you installed Poof, reload the tab.
 
 ## Where it works
@@ -52,7 +54,7 @@ Desktop apps can't load extensions. Either use [discord.com/app](https://discord
 
 ## Tests
 
-`test/` holds the browser tests: `make_cam.py` builds a fake webcam video, `meet.mjs` runs a mock meeting, `extra.mjs` covers the studio and auto-leave. `smart.mjs` checks room learning and hand signs, and needs a video of a real person giving a thumbs up (`CAM=path/to/video.mjpeg`). `extra.mjs ai` and `meet.mjs` need a real person who starts out of view. To test the photo route, delete the files in `ai/models` in a copy of the extension and set `EXT` to it and `NO_AI=1`. `fill.mjs` times the fill.
+`test/` holds the browser tests: `make_cam.py` builds a fake webcam video, `meet.mjs` runs a mock meeting, `extra.mjs` covers the studio and auto-leave. `smart.mjs` checks room learning and hand signs, and needs a video of a real person giving a thumbs up (`CAM=path/to/video.mjpeg`). `extra.mjs ai` and `meet.mjs` need a real person who starts out of view. To test the photo route, delete the files in `ai/models` in a copy of the extension and set `EXT` to it and `NO_AI=1`. `finish.mjs` checks that an early exit waits for the drawing (it needs a real person who is always in view). `fill.mjs` times the fill.
 
 To run them (Windows, needs Node, Python with Pillow and NumPy, ffmpeg, openssl and Chrome), from `test/`:
 

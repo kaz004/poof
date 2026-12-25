@@ -162,7 +162,7 @@ input[type=checkbox]{width:18px;height:18px;accent-color:var(--accent)}
       roomSave.disabled = !live || !here || saving || count?.kind === 'vanish';
       roomClear.hidden = !hasPlate || busy;
 
-      go.textContent = count?.kind === 'vanish' ? `Vanishing in ${count.left}. Cancel` : { here: 'Vanish', leaving: 'Vanishing…', gone: 'Come back', arriving: 'Coming back…' }[mode];
+      go.textContent = count?.kind === 'finish' ? 'Finishing your room… Vanish now' : count?.kind === 'vanish' ? `Vanishing in ${count.left}. Cancel` : { here: 'Vanish', leaving: 'Vanishing…', gone: 'Come back', arriving: 'Coming back…' }[mode];
       const wait4room = here && live && learning && !SEEN[conf.effect];
       if (wait4room && !count) go.textContent = 'Learning your room…';
       go.disabled = wait4room || !live && here || mode === 'leaving' || mode === 'arriving' || saving || count?.kind === 'room';
@@ -173,7 +173,7 @@ input[type=checkbox]{width:18px;height:18px;accent-color:var(--accent)}
       status.textContent = error ? `Something went wrong: ${error}`
         : exposed ? 'You may still be visible: the saved room photo looks like it has you in it. Come back, then retake it.'
         : hidden ? `${SEEN[last] || (hasPlate ? 'Others see your empty room.' : 'Others see a blurred background.')} ${note || 'Your mic is still on.'}`
-        : !live ? 'Turn your camera on to start.' : note || (smart && conf.sign ? `Hand sign: ${SIGNS.find(s => s[0] === conf.sign)[1].toLowerCase()}, held for a second. Shortcut: Alt + Shift + V.` : 'Shortcut: Alt + Shift + V');
+        : !live ? 'Turn your camera on to start.' : count?.kind === 'finish' ? 'You will vanish by yourself when the part behind you is drawn. Press again to go now, but a soft patch may show.' : note || (smart && conf.sign ? `Hand sign: ${SIGNS.find(s => s[0] === conf.sign)[1].toLowerCase()}, held for a second. Shortcut: Alt + Shift + V.` : 'Shortcut: Alt + Shift + V');
     };
 
     // ---- actions ----
@@ -195,8 +195,10 @@ input[type=checkbox]{width:18px;height:18px;accent-color:var(--accent)}
       note = '';
       if (await countdown('room', 5)) send({ cmd: 'savePlate' });
     }
+    const unfinished = () => state.ai === 'ready' && state.quality === 'rough' && !state.noFill;
     async function toggleVanish() {
       note = '';
+      if (count?.kind === 'finish') return count.go(true);
       if (count?.kind === 'vanish') { count = null; return paint(); }
       if (count || go.disabled && state.mode === 'here' || !state.cams && state.mode === 'here') return;
       if (state.mode === 'gone') { if (conf.sound) Sound.play(FX.effects.find(e => e.id === last)?.sound); return send({ cmd: 'back' }); }
@@ -204,6 +206,11 @@ input[type=checkbox]{width:18px;height:18px;accent-color:var(--accent)}
       if (conf.delay && !(await countdown('vanish', conf.delay))) return;
       const pool = FX.effects.filter(e => e.id !== last);
       last = conf.effect === 'random' ? pool[Math.floor(Math.random() * pool.length)].id : conf.effect;
+      if (unfinished() && !SEEN[last]) { // going now would leave a soft patch where you sat
+        const go = await new Promise(r => { count = { kind: 'finish', go: r }; setTimeout(r, 60000, true); paint(); });
+        count = null; paint();
+        if (!go) return;
+      }
       if (conf.sound) Sound.play(FX.effects.find(e => e.id === last).sound);
       send({ cmd: 'leave', effect: last });
     }
@@ -255,6 +262,7 @@ input[type=checkbox]{width:18px;height:18px;accent-color:var(--accent)}
         else note = 'I couldn’t find the Leave button, so press it yourself. Your mic is still on.';
       }
       wasLeaving = msg.mode === 'leaving';
+      if (count?.kind === 'finish' && (!msg.cams || msg.ai !== 'learning' && !unfinished())) count.go(msg.cams > 0);
       if (ready) paint();
     }
     paint();
