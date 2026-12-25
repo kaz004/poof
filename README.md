@@ -47,6 +47,7 @@ Desktop apps can't load extensions. Either use [discord.com/app](https://discord
 - Your mic stays on while you are hidden.
 - Only you hear the sounds.
 - Keep the camera still. If it moves, Poof learns the room again.
+- A chair that sticks out beside you vanishes with you. If you stepped out of view once, others see the whole empty chair instead.
 - Whatever is always hidden behind you is a guess. Plain walls look natural; shelves and pictures can look slightly wrong unless you step out once.
 - The models need about 130 MB of disk space. Drawing the hidden part uses the processor for under a minute, then stops.
 - If the models can't start on a computer, Poof asks for a photo of the empty room instead.

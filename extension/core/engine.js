@@ -275,7 +275,8 @@ void main(){
       gl.disable(gl.BLEND);
       this.upload(this.tex.F, src);
 
-      const has = this.plateFits(w, h);
+      // While hidden, use the room even if a restarted camera sends another shape: never a blurred live view.
+      const has = this.plateFits(w, h) || !!this.plate && this.state === 'gone';
       if (has) {
         if (this.plateDirty || this.plateShown !== 'real') { this.upload(this.tex.P, this.plate); this.plateDirty = false; this.plateShown = 'real'; }
       } else if (this.state !== 'gone' || this.plateShown !== 'blur') {

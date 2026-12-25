@@ -45,10 +45,12 @@ const SURE = 3;   // times a spot must be seen without the person before it is t
 const CELL = 4;   // the grown mask is kept in blocks of this many mask pixels
 const S = 512;    // picture size of the fill model
 const SW = 384;   // width of the room inside that picture
-let room = null;
+let room = null, drawing = false;
 
 const newRoom = (w, h) => ({
-  w, h, n: 0, colour: new Float32Array(w * h * 3), count: new Uint8Array(w * h),
+  w, h, n: 0, skip: new Uint8Array(w * h), proof: new Uint8Array(w * h), odd: new Uint8Array(w * h), at: new Float32Array(w * h), tidied: 0, redo: 0, changed: 0, // skip: parts of a chair, see tidy(). proof: times seen with nobody in view.
+  // odd: times in a row that a known spot looked different
+  colour: new Float32Array(w * h * 3), count: new Uint8Array(w * h),
   gain: [1, 1, 1], lift: [0, 0, 0], empty: false, whole: false, // how the light changed since the hidden part was drawn
   fill: null, blend: null, smart: false, // the drawn part, and how much of it to use at each spot
  asked: null, askedAt: -1e9, hiddenThen: 1, sentAt: -1e9, sent: 0,
@@ -107,13 +109,26 @@ function learnRoom(bmp, m) {
   }
 
   let known = 0;
+  const now = performance.now() / 1000;
   r.empty = near.empty;
+  let inView = 0, differ = 0;
   for (let y = 0, i = 0; y < h; y++) for (let x = 0, o = row[y]; x < w; x++, i++) {
     const j = i * 3, q = i * 4, cell = o + col[x];
     // Beside the person their shadow falls on the wall, so keep an earlier, cleaner view if there is one.
-    if (!near.c[cell] && !(near.shade[cell] && n[i] >= SURE)) {
-      // A spot that suddenly looks different was wrong before (a fingertip, a passing cat): start it again.
-      if (n[i] && Math.abs(px[q] - c[j]) + Math.abs(px[q + 1] - c[j + 1]) + Math.abs(px[q + 2] - c[j + 2]) > 90) n[i] = 0;
+    if (near.empty) r.skip[i] = 0;
+    if (!near.c[cell] && !r.skip[i]) {
+      const change = n[i] ? Math.abs(px[q] - c[j]) + Math.abs(px[q + 1] - c[j + 1]) + Math.abs(px[q + 2] - c[j + 2]) : 0;
+      r.at[i] = now;
+      // Seen with nobody in view: keep that one complete picture. Mixing in newer bits would leave cuts in things that moved.
+      if (r.proof[i] >= SURE && !near.empty) { inView++; if (change > 90) differ++; known++; continue; }
+      if (near.shade[cell] && n[i] >= SURE && change <= 60) { r.odd[i] = 0; known++; continue; }
+      // A known spot that looks different: wait a little, it may be a passing hand. If it stays so, the room changed.
+      if (change > (near.shade[cell] ? 60 : 90) && n[i] >= SURE) {
+        if (++r.odd[i] < (r.proof[i] >= SURE ? 3 : 2)) { known++; continue; }
+        n[i] = r.proof[i] = 0;
+      } else if (change > 90) n[i] = 0;
+      r.odd[i] = 0;
+      if (near.empty && r.proof[i] < 9) r.proof[i]++;
       const t = 1 / Math.min(n[i] + 1, near.empty ? 3 : 6);
       c[j] += (px[q] - c[j]) * t; c[j + 1] += (px[q + 1] - c[j + 1]) * t; c[j + 2] += (px[q + 2] - c[j + 2]) * t;
       if (n[i] < 200) n[i]++;
@@ -121,9 +136,85 @@ function learnRoom(bmp, m) {
     if (n[i] >= SURE) known++;
   }
   r.n++;
+  // Much of the room looks different for a while: it really changed, so learn it again.
+  r.changed = differ > inView * 0.2 && inView > n.length * 0.1 ? r.changed + 1 : 0;
+  if (r.changed > 4) { r.proof.fill(0); r.changed = 0; }
+  if (r.n > SURE + 1 && !near.empty && now - r.tidied > 2) { r.tidied = now; known -= tidy(r, now); }
   const seen = known / n.length;
   if (r.n > SURE + 1 && seen > 0.08) publish(r, 1 - seen);
   return seen;
+}
+
+/** The chair you sit on sticks out beside you. Only that part can be seen, so it would stay behind as a cut-off piece.
+    Find such pieces and forget them: they leave together with you. Returns how many spots were forgotten. */
+function tidy(r, now) {
+  const { w, h, colour: c, count: n } = r, f = Math.max(1, Math.round(w / 320)), W = Math.floor(w / f), H = Math.floor(h / f), M = W * H;
+  const kind = new Uint8Array(M), proven = new Uint8Array(M), col = new Float32Array(M * 3), list = [[], [], []]; // kind: 0 hidden, 1 in view, 2 seen before but hidden now
+  for (let y = 0, o = 0; y < H; y++) for (let x = 0; x < W; x++, o++) {
+    const i = (y * f + (f >> 1)) * w + x * f + (f >> 1);
+    if (n[i] < SURE) continue;
+    kind[o] = now - r.at[i] > 1.5 ? 2 : 1; proven[o] = r.proof[i] >= SURE;
+    for (let p = 0; p < 3; p++) { col[o * 3 + p] = c[i * 3 + p]; list[p].push(c[i * 3 + p]); }
+  }
+  if (list[0].length < M * 0.08) return 0;
+  const wall = list.map(v => v.sort((a, b) => a - b)[v.length >> 1]);
+  const far = (o, a, b, d) => Math.abs(col[o * 3] - a) + Math.abs(col[o * 3 + 1] - b) + Math.abs(col[o * 3 + 2] - d);
+  const gone = new Uint8Array(M);
+  let big = false;
+  for (const old of [false, true]) { // first pieces that touch the hidden part, then old pieces the view has moved on from
+    const done = new Uint8Array(M);
+    for (let s = 0; s < M; s++) {
+      if (done[s] || !kind[s] || gone[s] || old && kind[s] !== 2) continue;
+      done[s] = 1;
+      if (far(s, ...wall) < 90) continue;
+      const part = [s], sum = [col[s * 3], col[s * 3 + 1], col[s * 3 + 2]];
+      let cut = 0, rim = 0;
+      for (let k = 0; k < part.length; k++) {
+        const o = part[k], x = o % W, m = k + 1;
+        for (const [q, inside] of [[o - 1, x > 0], [o + 1, x < W - 1], [o - W, o >= W], [o + W, o < M - W]]) {
+          if (!inside) continue;
+          const same = kind[q] && !(old && kind[q] !== 2) && far(q, col[o * 3], col[o * 3 + 1], col[o * 3 + 2]) < 36 && far(q, sum[0] / part.length, sum[1] / part.length, sum[2] / part.length) < 75;
+          if (same) { if (!done[q]) { done[q] = 1; part.push(q); for (let p = 0; p < 3; p++) sum[p] += col[q * 3 + p]; } continue; }
+          if (old) { if (kind[q] === 1) { rim++; if (far(q, col[o * 3], col[o * 3 + 1], col[o * 3 + 2]) > 90) cut++; } }
+          else { rim++; if (!kind[q] || gone[q]) cut++; }
+        }
+      }
+      const size = part.length, sure = part.reduce((k, o) => k + proven[o], 0) > size / 2;
+      if (size > M * 0.2) continue;
+      if (sure) continue;
+      if (old) { if (size < 12 || cut < 8 || cut < rim * 0.7) continue; }
+      else if (size < 40) { if (cut < 2 || cut < rim * 0.4) continue; }
+      else {
+        if (cut < 8 || cut < rim * 0.3) continue;
+        // A chair goes on downwards behind the person. A shelf or a picture has wall below it.
+        const low = new Int32Array(W).fill(-1); let columns = 0, down = 0;
+        for (const o of part) low[o % W] = Math.max(low[o % W], o / W | 0);
+        for (let x = 0; x < W; x++) if (low[x] >= 0) { columns++; let y = low[x] + 1; while (y < H && (!kind[y * W + x] || gone[y * W + x] || far(y * W + x, ...wall) >= 90)) y++; if (y >= H) down++; }
+        if (down < columns * 0.6) continue;
+      }
+      if (size >= 40) big = true;
+      for (const o of part) gone[o] = 1;
+    }
+  }
+  // Forget them, with a small margin for soft edges.
+  let count = 0; const shown = [];
+  for (let y = 0, o = 0; y < H; y++) for (let x = 0; x < W; x++, o++) {
+    if (!gone[o]) continue;
+    for (let Y = Math.max(0, y - 3) * f, e = Math.min(h, (y + 4) * f); Y < e; Y++) for (let X = Math.max(0, x - 3) * f, z = Math.min(w, (x + 4) * f); X < z; X++) {
+      const i = Y * w + X;
+      if (r.skip[i] && n[i] < SURE) continue;
+      if (n[i] >= SURE) { count++; if (r.blend && r.blend[i] < 255) shown.push(i); }
+      n[i] = r.proof[i] = 0; r.skip[i] = 1;
+    }
+  }
+  if (!shown.length) return count;
+  if (big && r.redo < 5) { r.redo++; r.fill = null; r.asked = null; r.smart = false; r.sent = 0; r.sentAt = -1e9; r.id = Math.random(); } // draw it again without them
+  else { // a small bit: paint it over with the colours around it
+    const at = smooth(r);
+    for (const i of shown) { r.blend[i] = 255; for (let p = 0; p < 3; p++) r.fill[i * 4 + p] = (at(i % w, i / w | 0, p) - r.lift[p]) / r.gain[p]; }
+    r.sentAt = Math.min(r.sentAt, performance.now() - 4000);
+  }
+  return count;
 }
 
 /** Send the room without the person. Spots never seen come from the fill. */
@@ -179,13 +270,20 @@ function askFill(r, hidden) {
     for (let k = 0; k < 3; k++) image[i + k * S * S] = px[o * 4 + k];
     hole[i] = hid[o] || hid[o - (X > 0)] || hid[o + (X < SW - 1)] || hid[o - SW * (Y > 0)] || hid[o + SW * (Y < H - 1)];
   }
+  if (drawing) return; // useFill() asks again when the running one is back
+  drawing = true;
   r.asked = { H, hid, unseen, gain: [...r.gain], lift: [...r.lift] }; r.askedAt = performance.now(); r.hiddenThen = hidden;
   postMessage({ type: 'fill', room: r.id ??= Math.random(), image, hole }, [image.buffer, hole.buffer]);
 }
 
 function useFill({ room: id, filled }) {
   const r = room;
-  if (!r || r.id !== id || !r.asked) return; // the camera moved since
+  drawing = false;
+  if (!r) return;
+  if (r.id !== id || !r.asked) { // the camera or the chair moved since: draw the new view
+    if (r.fill && !r.smart) { r.fill = null; askFill(r, r.hiddenThen); }
+    return;
+  }
   const { H, hid, unseen, gain, lift } = r.asked;
   r.asked = null;
   if (!(filled instanceof Uint8Array)) return;
@@ -194,7 +292,7 @@ function useFill({ room: id, filled }) {
   const small = new OffscreenCanvas(S, S); small.getContext('2d').putImageData(img, 0, 0);
   const g = new OffscreenCanvas(r.w, r.h).getContext('2d', { willReadFrequently: true });
   g.imageSmoothingQuality = 'high'; g.drawImage(small, 0, 0, SW, H, 0, 0, r.w, r.h);
-  r.fill = g.getImageData(0, 0, r.w, r.h).data;
+  r.fill = keepTint(r, g.getImageData(0, 0, r.w, r.h).data);
   // Fade the drawn part into the real room over a few pixels.
   const edge = new ImageData(SW, H);
   for (let i = 0; i < SW * H; i++) edge.data[i * 4 + 3] = hid[i] * 255;
@@ -207,6 +305,22 @@ function useFill({ room: id, filled }) {
   r.smart = true; r.sentAt = -1e9; r.sent = 0;
   let known = 0; for (let i = 0; i < r.count.length; i++) if (r.count[i] >= SURE) known++;
   publish(r, 1 - known / r.count.length); // also reaches someone who is already hidden
+}
+
+/** The model sometimes adds a faint tint, such as green on a grey wall. Allow only tints that the real room has. */
+function keepTint({ w, h, colour: c, count: n }, d) {
+  const red = [], blue = [];
+  for (let i = 0; i < n.length; i += 37) if (n[i] >= SURE) { red.push(c[i * 3] - c[i * 3 + 1]); blue.push(c[i * 3 + 2] - c[i * 3 + 1]); }
+  if (red.length < 200) return d;
+  const range = v => { v.sort((a, b) => a - b); return [v[v.length * 0.02 | 0], v[v.length * 0.98 | 0]]; };
+  const [r0, r1] = range(red), [b0, b1] = range(blue);
+  for (let q = 0; q < d.length; q += 4) {
+    const R = d[q], G = d[q + 1], B = d[q + 2], u = Math.min(r1, Math.max(r0, R - G)), v = Math.min(b1, Math.max(b0, B - G));
+    if (u === R - G && v === B - G) continue;
+    const g = 0.299 * R + 0.587 * G + 0.114 * B - 0.299 * u - 0.114 * v; // same brightness, new tint
+    d[q] = g + u; d[q + 1] = g; d[q + 2] = g + v;
+  }
+  return d;
 }
 
 /** A smooth surface stretched over the hidden part, from coarse to fine. */

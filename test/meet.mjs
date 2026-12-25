@@ -1,4 +1,4 @@
-import { launch, sleep } from './cdp.mjs';
+import { launch, sleep } from './cdp.mjs'; import fs from 'node:fs';
 const T0 = Date.now(), b = await launch(), res = [], ok = (n, v, x = '') => { res.push(!!v); console.log(((Date.now()-T0)/1000).toFixed(1)+'s', v ? 'PASS' : 'FAIL', n, x); };
 try {
   const p = await b.open('https://meet.google.com/abc-defg-hij'); await sleep(1200);
@@ -36,7 +36,7 @@ try {
   console.log('worst timer lag, hidden:', await p.js('lag()'), 'ms');
   // camera off and on again while hidden: must stay hidden
   await p.js(`(async()=>{s.getVideoTracks()[0].stop(); await new Promise(r=>setTimeout(r,300)); const n=await navigator.mediaDevices.getUserMedia({video:{width:1280,height:720}}); me.srcObject=n; window.n=n; const snd=a.getSenders().find(x=>x.track?.kind=='video'); await snd.replaceTrack(n.getVideoTracks()[0]);})()`);
-  let leaked = false; for (let i = 0; i < 12; i++) { await sleep(100); if (await p.js('me.videoWidth>0&&person(me)')) leaked = true; } ok('stays hidden when the camera restarts', !leaked);
+  let leaked = false; for (let i = 0; i < 12; i++) { await sleep(100); const f = await p.js(`(()=>{if(!me.videoWidth||!person(me))return null;const c=document.createElement('canvas');c.width=me.videoWidth;c.height=me.videoHeight;c.getContext('2d').drawImage(me,0,0);return JSON.stringify([${i},me.readyState,c.width,c.height,spots(me),base])+'|'+c.toDataURL('image/jpeg')})()`); if (f && !leaked) { leaked = f.split('|')[0]; fs.writeFileSync(import.meta.dirname + `/out/leak-${process.pid}.jpg`, Buffer.from(f.split(',').pop(), 'base64')); } } ok('stays hidden when the camera restarts', !leaked, leaked || '');
   await click(go); await sleep(2200); ok('comes back', await until('person(me)', 12000), await text(status));
   ok('clone + stop keeps the clone alive', await p.js(`(async()=>{const c=n.clone(); n.getVideoTracks()[0].stop(); const v=document.createElement('video'); v.muted=true; v.srcObject=c; await v.play(); const t=v.currentTime; await new Promise(r=>setTimeout(r,600)); const live=v.currentTime>t&&c.getVideoTracks()[0].readyState=='live'; c.getTracks().forEach(t=>t.stop()); return live})()`));
   await sleep(300); ok('panel goes away with the camera', await p.js(`!document.querySelector('poof-panel')`));

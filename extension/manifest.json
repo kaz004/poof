@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Poof: webcam exit effects",
   "short_name": "Poof",
-  "version": "2.0.1",
+  "version": "2.0.2",
   "description": "Vanish from a video call with a hand sign. Works in the browser versions of Meet, Zoom, Teams, Jitsi and Discord.",
   "minimum_chrome_version": "120",
   "icons": {
