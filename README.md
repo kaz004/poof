@@ -4,6 +4,8 @@ A Chrome and Edge extension that lets you teleport, dissolve or blast off out of
 
 ![All 13 exits and 4 looks, shown on a test character](effects-preview.jpg)
 
+- **A real vanish:** Poof finds you in the picture, learns the room behind you, and fills in the part it never saw. No green screen and no photo needed.
+- **Hand signs:** hold up a peace sign for a second to vanish, and again to come back. Six signs to choose from.
 - **13 exits:** Teleport, Dust, Portal, Glitch, Beam, Black Hole, Smoke, 8-Bit, TV Off, Bad Connection, Diwali Rocket, Marigold Petals, Rub Me Out
 - **4 looks while you're visible:** Power Up, Ghost, Shadow Clones, Pencil Sketch
 - **Extras:** come back in reverse, random effect, timer, auto-leave, clip recording, practice studio
@@ -18,9 +20,10 @@ A Chrome and Edge extension that lets you teleport, dissolve or blast off out of
 
 ## Use it
 
-1. Click **Save empty room**, step out of the picture and wait 5 seconds.
-2. Sit back down, choose an effect and press **Vanish** (Alt + Shift + V).
-3. Press **Come back** to reappear.
+1. Turn on your camera and sit normally. Poof learns your room in about 10 to 20 seconds, then draws the part behind you (up to a minute).
+2. For a perfect background, step out of view for 3 seconds once.
+3. Choose an effect, then hold your hand sign, press **Vanish**, or use Alt + Shift + V.
+4. Do the same to come back.
 
 In a call, the Poof panel appears when your camera turns on. If the call was open before you installed Poof, reload the tab.
 
@@ -41,13 +44,15 @@ Desktop apps can't load extensions. Either use [discord.com/app](https://discord
 
 - Your mic stays on while you are hidden.
 - Only you hear the sounds.
-- Keep the camera still. If it moves or the light changes a lot, retake the room photo.
-- Clothes that match your wall can leave holes in the effect.
-- Video is processed on your computer and nothing is uploaded by Poof. The room photo is kept in the browser until you delete it.
+- Keep the camera still. If it moves, Poof learns the room again.
+- Whatever is always hidden behind you is a guess. Plain walls look natural; shelves and pictures can look slightly wrong unless you step out once.
+- The models need about 130 MB of disk space. Drawing the hidden part uses the processor for under a minute, then stops.
+- If the models can't start on a computer, Poof asks for a photo of the empty room instead.
+- Video is processed on your computer and nothing is uploaded by Poof. What it learns about your room is forgotten when the tab closes. If you use the photo option, that photo stays in the browser until you delete it.
 
 ## Tests
 
-`test/` holds the browser tests: `make_cam.py` builds a fake webcam video, `meet.mjs` runs a mock meeting, `extra.mjs` covers the studio and auto-leave.
+`test/` holds the browser tests: `make_cam.py` builds a fake webcam video, `meet.mjs` runs a mock meeting, `extra.mjs` covers the studio and auto-leave. `smart.mjs` checks room learning and hand signs, and needs a video of a real person giving a thumbs up (`CAM=path/to/video.mjpeg`). `extra.mjs ai` and `meet.mjs` need a real person who starts out of view. To test the photo route, delete the files in `ai/models` in a copy of the extension and set `EXT` to it and `NO_AI=1`. `fill.mjs` times the fill.
 
 To run them (Windows, needs Node, Python with Pillow and NumPy, ffmpeg, openssl and Chrome), from `test/`:
 
@@ -59,6 +64,10 @@ To run them (Windows, needs Node, Python with Pillow and NumPy, ffmpeg, openssl 
     node extra.mjs inphoto
 
 Run `meet.mjs` on its own: it is timing-sensitive.
+
+## Models used
+
+[MediaPipe](https://github.com/google-ai-edge/mediapipe) finds the person and reads hand signs, [LaMa](https://github.com/advimman/lama) fills the room, and [ONNX Runtime](https://github.com/microsoft/onnxruntime) runs it. All run on your computer. Licences are in `extension/ai/LICENSES.txt`.
 
 ## Author
 

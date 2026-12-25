@@ -14,3 +14,14 @@ chrome.commands.onCommand.addListener(async (command, tab) => {
 });
 
 chrome.runtime.onInstalled.addListener(({ reason }) => { if (reason === 'install') studio(); });
+
+// The model that draws hidden parts of the room lives in one hidden page, shared by all calls.
+let making = null;
+chrome.runtime.onMessage.addListener((m, _s, reply) => {
+  if (m.poof !== 'fill-page') return;
+  (async () => {
+    if (await chrome.offscreen.hasDocument()) return;
+    await (making ??= chrome.offscreen.createDocument({ url: 'ai/fill.html', reasons: ['WORKERS'], justification: 'Draws the part of the room behind you, on this computer.' }).finally(() => { making = null; }));
+  })().then(() => reply(true), e => reply(String(e)));
+  return true;
+});

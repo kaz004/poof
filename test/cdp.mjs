@@ -1,15 +1,15 @@
 import { spawn, spawnSync } from 'node:child_process'; import https from 'node:https'; import fs from 'node:fs'; import path from 'node:path'; import os from 'node:os';
-const here = import.meta.dirname; export const EXT = path.join(here, '..', 'extension');
+const here = import.meta.dirname; export const EXT = process.env.EXT || path.join(here, '..', 'extension');
 export const sleep = ms => new Promise(r => setTimeout(r, ms));
 export async function launch() {
   const srv = https.createServer({ key: fs.readFileSync(here + '/key.pem'), cert: fs.readFileSync(here + '/cert.pem') },
-    (q, r) => { r.setHeader('content-type', 'text/html'); r.setHeader('content-security-policy', "require-trusted-types-for 'script'"); r.end(fs.readFileSync(here + '/meeting.html')); });
+    (q, r) => { r.setHeader('content-type', 'text/html'); r.setHeader('content-security-policy', "require-trusted-types-for 'script'; frame-src 'self'; script-src 'self' 'unsafe-inline'"); r.setHeader('cross-origin-embedder-policy', 'require-corp'); r.setHeader('cross-origin-opener-policy', 'same-origin'); r.end(fs.readFileSync(here + '/meeting.html')); });
   await new Promise(r => srv.listen(0, '127.0.0.1', r));
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'poof-test-'));
   const proc = spawn(process.env.BROWSER || process.env.LOCALAPPDATA + '/Google/Chrome/Application/chrome.exe', ['--headless=new', `--user-data-dir=${dir}`, '--remote-debugging-pipe', '--enable-unsafe-extension-debugging', '--no-first-run',
-    '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', `--use-file-for-fake-video-capture=${here}/cam.mjpeg`, '--ignore-certificate-errors', '--mute-audio', '--window-size=1440,900',
+    '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', `--use-file-for-fake-video-capture=${process.env.CAM || here + '/cam.mjpeg'}`, '--ignore-certificate-errors', '--mute-audio', '--window-size=1440,900',
     `--host-resolver-rules=MAP meet.google.com 127.0.0.1:${srv.address().port}`, 'about:blank'], { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] });
-  const quit = setTimeout(() => { console.log('ERR test took too long'); spawnSync('taskkill', ['/PID', String(proc.pid), '/T', '/F']); process.exit(2); }, 75000);
+  const quit = setTimeout(() => { console.log('ERR test took too long'); spawnSync('taskkill', ['/PID', String(proc.pid), '/T', '/F']); process.exit(2); }, (process.env.LIMIT || 75) * 1000);
   let id = 0, buf = ''; const wait = new Map(), logs = [];
   proc.stdio[4].on('data', d => { buf += d; let i; while ((i = buf.indexOf('\0')) >= 0) { const m = JSON.parse(buf.slice(0, i)); buf = buf.slice(i + 1);
     if (m.id) { const [ok, no] = wait.get(m.id); wait.delete(m.id); m.error ? no(new Error(JSON.stringify(m.error))) : ok(m.result); }

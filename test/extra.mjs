@@ -17,6 +17,15 @@ try {
     await st.js(q('[data-id=random]') + '.click()'); await st.js(q('.go') + '.click()'); await sleep(4200); ok('surprise me works', await st.js(q('.go') + '.textContent') === 'Come back', await st.js(q('.status') + '.textContent'));
     await st.s('Emulation.setDeviceMetricsOverride', { width: 420, height: 900, deviceScaleFactor: 1, mobile: false }); await sleep(400);
     ok('no sideways scroll at 420px', await st.js('document.documentElement.scrollWidth<=420')); await st.shot('studio-narrow.png');
+  } else if (which === 'ai') { // with the detector: learns, shows a look, vanishes by itself
+    await st.js(`chrome.storage.local.set({settings:{effect:'petals',look:'clones',sign:'Victory',sound:false}}).then(()=>1)`); await st.js('location.reload()'); await sleep(900);
+    const q = s => `document.getElementById('controls').shadowRoot.querySelector('${s}')`, wait = async (e, ms) => { for (const t = Date.now(); Date.now() - t < ms; await sleep(150)) if (await st.js(e)) return true; return false; };
+    await st.js(`document.getElementById('start').click()`);
+    ok('cannot vanish before the room is learned', await wait(q('.go') + '.disabled', 4000), await st.js(q('.go') + '.textContent')); await st.shot('ai-learning.png');
+    ok('ready without a photo', await wait(`!${q('.go')}.disabled`, 25000), await st.js(q('.room p') + '.textContent')); await sleep(9000); await st.shot('ai-clones.png');
+    await st.js(q('.go') + '.click()'); await sleep(1300); await st.shot('ai-petals.png');
+    ok('vanished', await wait(q('.go') + `.textContent==='Come back'`, 6000)); await sleep(300); await st.shot('ai-gone.png');
+    ok('photo buttons are hidden', await st.js(`[...document.getElementById('controls').shadowRoot.querySelectorAll('.room button')].filter(b=>b.offsetParent).map(b=>b.textContent).join()`).then(t => !/photo/i.test(t)));
   } else if (which === 'inphoto') {
     await st.js(`chrome.storage.local.set({settings:{effect:'teleport',sound:false},plate:{url:${JSON.stringify('data:image/jpeg;base64,' + fs.readFileSync(import.meta.dirname + '/f2.jpg', 'base64'))},time:Date.now()}}).then(()=>location.reload())`).catch(() => {}); await sleep(1000);
     const q = s => `document.getElementById('controls').shadowRoot.querySelector('${s}')`;

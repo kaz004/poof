@@ -1,0 +1,207 @@
+/* Poof: finds the person in each frame, and learns the room behind them. */
+import { ImageSegmenter } from './vendor/vision_bundle.mjs';
+import { start, tick, blank } from './task.js';
+
+const model = start(ImageSegmenter, './models/person.tflite', { outputConfidenceMasks: true, outputCategoryMask: false });
+model.then(s => { findPerson(s, blank(512, 288)); postMessage({ type: 'ready' }); })
+  .catch(e => postMessage({ type: 'failed', error: String(e?.message || e) }));
+
+const queue = []; let running = false;
+onmessage = async ({ data }) => {
+  if (data.filled) return useFill(data);
+  queue.push(data);
+  if (running) return;
+  running = true;
+  while (queue.length) await frame(queue.shift());
+  running = false;
+};
+
+async function frame({ id, small, big, reset }) {
+  const reply = { type: 'person', id };
+  try {
+    const segmenter = await model;
+    if (reset) room = null;
+    const m = findPerson(segmenter, small);
+    Object.assign(reply, { mask: m.data, w: m.w, h: m.h });
+    postMessage(reply);
+    if (big) postMessage({ type: 'seen', seen: learnRoom(big, m) });
+  } catch (e) { postMessage({ ...reply, error: String(e?.message || e) }); }
+  small.close(); big?.close();
+}
+
+/** Person mask, 0 to 255. Class 0 is background; hair, skin, clothes and things worn are the person. */
+function findPerson(segmenter, bmp) {
+  let out;
+  segmenter.segmentForVideo(bmp, tick(), r => {
+    const bg = r.confidenceMasks[0], f = bg.getAsFloat32Array(), data = new Uint8Array(f.length);
+    for (let i = 0; i < f.length; i++) data[i] = 255 * (1 - f[i]);
+    out = { data, w: bg.width, h: bg.height };
+  });
+  return out;
+}
+
+// ---- learn the room -------------------------------------------------------
+const SURE = 3;   // times a spot must be seen without the person before it is trusted
+const CELL = 4;   // the grown mask is kept in blocks of this many mask pixels
+const S = 512;    // picture size of the fill model
+const SW = 384;   // width of the room inside that picture
+let room = null;
+
+const newRoom = (w, h) => ({
+  w, h, n: 0, colour: new Float32Array(w * h * 3), count: new Uint8Array(w * h), bright: 1,
+  fill: null, blend: null, smart: false, // the drawn part, and how much of it to use at each spot
+   fillBright: 1, asked: null, askedAt: -1e9, hiddenThen: 1, sentAt: -1e9, sent: 0,
+  view: new OffscreenCanvas(w, h).getContext('2d', { willReadFrequently: true }),
+});
+
+/** Blocks that hold the person or lie close to them: hair wisps, fingers and soft shadows are not learned as room. */
+function nearPerson({ data, w, h }) {
+  const W = Math.ceil(w / CELL), H = Math.ceil(h / CELL), a = new Uint8Array(W * H), r = Math.max(2, Math.round(W * 0.035));
+  for (let y = 0; y < h; y++) for (let x = 0, o = (y / CELL | 0) * W; x < w; x++) if (data[y * w + x] > 38) a[o + (x / CELL | 0)] = 1;
+  const b = new Uint8Array(W * H), c = new Uint8Array(W * H);
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (a[y * W + x]) b.fill(1, y * W + Math.max(0, x - r), y * W + Math.min(W, x + r + 1));
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (b[y * W + x]) for (let k = Math.max(0, y - r), e = Math.min(H - 1, y + r); k <= e; k++) c[k * W + x] = 1;
+  return { c, W, H };
+}
+
+function learnRoom(bmp, m) {
+  const w = bmp.width, h = bmp.height;
+  if (!room || room.w !== w || room.h !== h) room = newRoom(w, h);
+  let r = room;
+  r.view.drawImage(bmp, 0, 0);
+  const px = r.view.getImageData(0, 0, w, h).data, near = nearPerson(m);
+  const col = Int32Array.from({ length: w }, (_, x) => Math.min(near.W - 1, x * m.w / w / CELL | 0));
+  const row = Int32Array.from({ length: h }, (_, y) => Math.min(near.H - 1, y * m.h / h / CELL | 0) * near.W);
+
+  // Compare with what we know: did the light change a little, or the camera move?
+  let now = 0, old = 0, diff = 0, k = 0;
+  for (let y = 0; y < h; y += 5) for (let x = y % 7; x < w; x += 7) {
+    const i = y * w + x;
+    if (r.count[i] < SURE || near.c[row[y] + col[x]]) continue;
+    const a = px[i * 4] + px[i * 4 + 1] + px[i * 4 + 2], b = r.colour[i * 3] + r.colour[i * 3 + 1] + r.colour[i * 3 + 2];
+    now += a; old += b; diff += Math.abs(a - b); k++;
+  }
+  let light = 1;
+  if (k > 300) {
+    light = Math.min(1.3, Math.max(0.77, now / Math.max(old, 1)));
+    if (diff / k / 3 > 26) { r = room = Object.assign(newRoom(w, h), { view: r.view }); light = 1; postMessage({ type: 'moved' }); }
+  }
+  r.bright *= light;
+
+  const c = r.colour, n = r.count;
+  let known = 0;
+  for (let y = 0, i = 0; y < h; y++) for (let x = 0, o = row[y]; x < w; x++, i++) {
+    const j = i * 3, q = i * 4;
+    if (!near.c[o + col[x]]) {
+      // A spot that suddenly looks different was wrong before (a fingertip, a passing cat): start it again.
+      if (n[i] && Math.abs(px[q] - c[j]) + Math.abs(px[q + 1] - c[j + 1]) + Math.abs(px[q + 2] - c[j + 2]) > 110) n[i] = 0;
+      const t = 1 / Math.min(n[i] + 1, 6);
+      c[j] += (px[q] - c[j]) * t; c[j + 1] += (px[q + 1] - c[j + 1]) * t; c[j + 2] += (px[q + 2] - c[j + 2]) * t;
+      if (n[i] < 200) n[i]++;
+    } else if (n[i] && light !== 1) { c[j] *= light; c[j + 1] *= light; c[j + 2] *= light; }
+    if (n[i] >= SURE) known++;
+  }
+  r.n++;
+  const seen = known / n.length;
+  if (r.n > SURE + 1 && seen > 0.08) publish(r, 1 - seen);
+  return seen;
+}
+
+/** Send the room without the person. Spots never seen come from the fill. */
+function publish(r, hidden) {
+  const t = performance.now(), whole = hidden < 0.002;
+  if (!whole && (!r.fill || !r.asked && t - r.askedAt > 25000 && hidden < r.hiddenThen * 0.9)) askFill(r, hidden);
+  if (t - r.sentAt < (r.sent < 8 ? 1500 : 5000)) return;
+  r.sentAt = t; r.sent++;
+  // Newly seen spots wait for the next drawing, so real and drawn parts always fit together.
+  const img = new ImageData(r.w, r.h), d = img.data, c = r.colour, f = r.fill, mix = r.blend, scale = r.bright / r.fillBright;
+  for (let i = 0, j = 0, q = 0; i < r.count.length; i++, j += 3, q += 4) {
+    const m = whole ? 0 : mix[i] / 255, k = 1 - m;
+    for (let p = 0; p < 3; p++) d[q + p] = m ? c[j + p] * k + f[q + p] * scale * m : c[j + p];
+    d[q + 3] = 255;
+  }
+  const quality = whole ? 'real' : r.smart ? 'drawn' : 'rough';
+  createImageBitmap(img).then(plate => postMessage({ type: 'plate', plate, quality }, [plate]));
+}
+
+/** First a smooth guess at once, then ask the fill model for a proper one. */
+function askFill(r, hidden) {
+  const { w, h, colour: c, count: n } = r, full = new ImageData(w, h), d = full.data;
+  const at = smooth(r);
+  for (let y = 0, i = 0; y < h; y++) for (let x = 0; x < w; x++, i++) {
+    const q = i * 4;
+    if (n[i] >= SURE) { d[q] = c[i * 3]; d[q + 1] = c[i * 3 + 1]; d[q + 2] = c[i * 3 + 2]; }
+    else { d[q] = at(x, y, 0); d[q + 1] = at(x, y, 1); d[q + 2] = at(x, y, 2); }
+    d[q + 3] = 255;
+  }
+  const unseen = Uint8Array.from(n, v => v < SURE ? 255 : 0);
+  if (!r.fill) { r.fill = d; r.blend = unseen; r.fillBright = r.bright; }
+
+  // LaMa loses the colours when the hidden part is large in pixels, so show it a small picture and mirror the rest.
+  const H = Math.min(S, Math.round(SW * h / w)), g = new OffscreenCanvas(SW, H).getContext('2d', { willReadFrequently: true });
+  const whole = new OffscreenCanvas(w, h); whole.getContext('2d').putImageData(full, 0, 0);
+  g.imageSmoothingQuality = 'high'; g.drawImage(whole, 0, 0, SW, H);
+  const px = g.getImageData(0, 0, SW, H).data, hid = new Uint8Array(SW * H), image = new Uint8Array(S * S * 3), hole = new Uint8Array(S * S);
+  for (let y = 0; y < h; y++) for (let x = 0, Y = Math.min(H - 1, y * H / h | 0); x < w; x++) if (n[y * w + x] < SURE) hid[Y * SW + Math.min(SW - 1, x * SW / w | 0)] = 1;
+  const mirror = (v, size) => { v %= 2 * size; return v < size ? v : 2 * size - 1 - v; };
+  for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
+    const X = mirror(x, SW), Y = mirror(y, H), o = Y * SW + X, i = y * S + x;
+    for (let k = 0; k < 3; k++) image[i + k * S * S] = px[o * 4 + k];
+    hole[i] = hid[o] || hid[o - (X > 0)] || hid[o + (X < SW - 1)] || hid[o - SW * (Y > 0)] || hid[o + SW * (Y < H - 1)];
+  }
+  r.asked = { H, hid, unseen, bright: r.bright }; r.askedAt = performance.now(); r.hiddenThen = hidden;
+  postMessage({ type: 'fill', room: r.id ??= Math.random(), image, hole }, [image.buffer, hole.buffer]);
+}
+
+function useFill({ room: id, filled }) {
+  const r = room;
+  if (!r || r.id !== id || !r.asked) return; // the camera moved since
+  const { H, hid, unseen, bright } = r.asked;
+  r.asked = null;
+  if (!(filled instanceof Uint8Array)) return;
+  const img = new ImageData(S, S);
+  for (let i = 0; i < S * S; i++) { for (let k = 0; k < 3; k++) img.data[i * 4 + k] = filled[i + k * S * S]; img.data[i * 4 + 3] = 255; }
+  const small = new OffscreenCanvas(S, S); small.getContext('2d').putImageData(img, 0, 0);
+  const g = new OffscreenCanvas(r.w, r.h).getContext('2d', { willReadFrequently: true });
+  g.imageSmoothingQuality = 'high'; g.drawImage(small, 0, 0, SW, H, 0, 0, r.w, r.h);
+  r.fill = g.getImageData(0, 0, r.w, r.h).data;
+  // Fade the drawn part into the real room over a few pixels.
+  const edge = new ImageData(SW, H);
+  for (let i = 0; i < SW * H; i++) edge.data[i * 4 + 3] = hid[i] * 255;
+  const e = new OffscreenCanvas(SW, H); e.getContext('2d').putImageData(edge, 0, 0);
+  g.clearRect(0, 0, r.w, r.h); g.filter = `blur(${Math.round(r.w / 200)}px)`; g.drawImage(e, 0, 0, r.w, r.h);
+  const soft = g.getImageData(0, 0, r.w, r.h).data;
+  r.blend = unseen.map((v, i) => v || Math.min(255, soft[i * 4 + 3] * 2)); r.fillBright = bright; r.smart = true; r.sentAt = -1e9; r.sent = 0;
+  let known = 0; for (let i = 0; i < r.count.length; i++) if (r.count[i] >= SURE) known++;
+  publish(r, 1 - known / r.count.length); // also reaches someone who is already hidden
+}
+
+/** A smooth surface stretched over the hidden part, from coarse to fine. */
+function smooth({ w, h, colour, count }) {
+  let last = null;
+  for (const [f, steps] of [[40, 300], [20, 150], [10, 80], [5, 40]]) {
+    const W = Math.floor(w / f), H = Math.floor(h / f), M = W * H, col = new Float32Array(M * 3), known = new Uint8Array(M);
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      let k = 0, r = 0, g = 0, b = 0;
+      for (let j = 0; j < f; j++) for (let i = 0; i < f; i++) { const q = (y * f + j) * w + x * f + i; if (count[q] >= SURE) { k++; r += colour[q * 3]; g += colour[q * 3 + 1]; b += colour[q * 3 + 2]; } }
+      const o = y * W + x;
+      if (k > f * f / 2) { known[o] = 1; col[o] = r / k; col[o + M] = g / k; col[o + 2 * M] = b / k; }
+    }
+    for (let p = 0; p < 3; p++) {
+      let mean = 0, n = 0;
+      if (!last) for (let i = 0; i < M; i++) if (known[i]) { mean += col[p * M + i]; n++; }
+      for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (!known[y * W + x]) col[p * M + y * W + x] = last ? last((x + 0.5) * f - 0.5, (y + 0.5) * f - 0.5, p) : mean / Math.max(n, 1);
+      for (let s = 0; s < steps; s++) for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+        if (known[y * W + x]) continue;
+        const o = p * M + y * W + x;
+        col[o] = (col[x ? o - 1 : o] + col[x < W - 1 ? o + 1 : o] + col[y ? o - W : o] + col[y < H - 1 ? o + W : o]) / 4;
+      }
+    }
+    last = (x, y, p) => {
+      const u = Math.min(W - 1, Math.max(0, (x + 0.5) / f - 0.5)), v = Math.min(H - 1, Math.max(0, (y + 0.5) / f - 0.5));
+      const i = Math.min(W - 2, u | 0), j = Math.min(H - 2, v | 0), s = u - i, t = v - j, o = p * M + j * W + i;
+      return (col[o] * (1 - s) + col[o + 1] * s) * (1 - t) + (col[o + W] * (1 - s) + col[o + W + 1] * s) * t;
+    };
+  }
+  return last;
+}

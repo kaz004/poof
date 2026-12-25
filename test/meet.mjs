@@ -7,7 +7,8 @@ try {
   ok('test page is in front', await p.js('document.visibilityState') === 'visible');
   await p.js('join()');
   // centre pixel tells person (skin) from wall
-  await p.js(`window.pc=new OffscreenCanvas(64,36).getContext('2d',{willReadFrequently:true}); window.px=(v,x=.5,y=.52)=>{const g=pc;g.drawImage(v,0,0,64,36);return [...g.getImageData(64*x|0,36*y|0,1,1).data].slice(0,3)}; window.lag=async()=>{let w=0;for(let i=0;i<10;i++){const t=performance.now();await new Promise(r=>setTimeout(r,100));w=Math.max(w,performance.now()-t-100)}return Math.round(w)}; window.person=v=>{const[r,,b]=px(v);return r-b>45}; 0`);
+  await p.js(`window.pc=new OffscreenCanvas(64,36).getContext('2d',{willReadFrequently:true}); window.px=(v,x=.5,y=.52)=>{const g=pc;g.drawImage(v,0,0,64,36);return [...g.getImageData(64*x|0,36*y|0,1,1).data].slice(0,3)}; window.lag=async()=>{let w=0;for(let i=0;i<10;i++){const t=performance.now();await new Promise(r=>setTimeout(r,100));w=Math.max(w,performance.now()-t-100)}return Math.round(w)}; window.spots=v=>[[.45,.8],[.5,.5],[.42,.9]].map(([x,y])=>px(v,x,y)); window.person=v=>spots(v).filter((c,i)=>Math.abs(c[0]-base[i][0])+Math.abs(c[1]-base[i][1])+Math.abs(c[2]-base[i][2])>75).length>1; 0`);
+  await p.js(`new Promise(r=>{const t=setInterval(()=>{if(me.videoWidth){clearInterval(t);r()}},50)}).then(()=>new Promise(r=>setTimeout(r,400))).then(()=>{window.base=spots(me)})`); // the video starts with an empty room
   const until = async (e, ms = 17000) => { const t = Date.now(); while (Date.now() - t < ms) { if (await p.js(e)) return true; await sleep(150); } return false; };
   // drive the panel through its closed shadow root
   const { root } = await p.s('DOM.getDocument', { depth: -1, pierce: true });
@@ -21,9 +22,13 @@ try {
   const go = byClass('go'), status = byClass('status'), room = byClass('room'), saveBtn = nodes.find(n => (at(n, 'class') || '') === 'plain');
   ok('person visible to others', await until('person(them)', 14000), await p.js('a.iceConnectionState+" "+them.videoWidth'));
   const s = await p.js(`(()=>{const t=s.getVideoTracks()[0];return JSON.stringify({w:t.getSettings().width,d:!!t.getSettings().deviceId,m:t.muted,r:t.readyState,a:s.getAudioTracks().length,i:t instanceof MediaStreamTrack})})()`); ok('track looks like a normal camera', s.includes('"w":1280') && s.includes('"d":true') && s.includes('"m":false'), s);
-  // time the photo: the empty stretch lasts 6 s, the countdown 5 s
-  await until('person(me)'); await until('!person(me)'); await click(saveBtn); await sleep(300); await p.shot('meet-countdown.png'); await sleep(5600);
-  const roomText = await text(room); ok('room photo saved', /saved/.test(roomText), roomText);
+  if (process.env.NO_AI) { // no detector on this computer: the room photo is used instead
+    await until('person(me)'); await until('!person(me)'); await click(saveBtn); await sleep(300); await p.shot('meet-countdown.png'); await sleep(5600);
+    const t = await text(room); ok('room photo saved', /saved/.test(t), t);
+  } else {
+    let t = ''; for (let i = 0; i < 200 && !/whole room/.test(t = await text(room)); i++) await sleep(100);
+    ok('learned the empty room by itself', /whole room/.test(t), t);
+  }
   await until('person(them)'); await sleep(600); await p.shot('meet-ready.png');
   console.log('worst timer lag, no effect:', await p.js('lag()'), 'ms');
   await click(go); await sleep(700); await p.shot('meet-mid.png'); await sleep(1500);

@@ -6,8 +6,78 @@
   if (!md || !Engine) return;
 
   const cams = new Set();
-  const conf = { effect: 'teleport', look: null, calm: true };
+  const conf = { effect: 'teleport', look: null, calm: true, sign: '' };
   let mode = 'here', plate = null, plateTime = 0, saving = false, left = false, error = '';
+
+  // ---- the helper that finds the person, learns the room and reads hand signs
+  let port = null, ai = 'loading', seen = 0, quality = '', wantReset = false, lastLearn = 0, lastSigns = 0, frameId = 0, waiting = null;
+  const lane = { see: { id: 0, at: 0 }, hand: { id: 0, at: 0 } }; // one frame at a time each
+  const sign = { since: 0, last: 0, hits: 0, armed: true };
+  addEventListener('message', e => {
+    if (e.source !== window || e.data?.poof !== 'ai-port' || !e.ports[0]) return;
+    e.stopImmediatePropagation();
+    port?.close(); port = e.ports[0]; ai = 'loading';
+    port.onmessage = ({ data }) => fromHelper[data.type]?.(data);
+    report();
+  });
+
+  const showRoom = m => {
+    if (mode === 'leaving' || mode === 'arriving' || saving) { waiting?.plate.close(); waiting = m; return; } // not in the middle of an effect
+    const before = plate;
+    plate = m.plate; plateTime = Date.now(); quality = m.quality; ai = 'ready';
+    for (const { engine } of cams) { engine.setPlate(plate, true); engine.needCheck = false; }
+    before?.close?.();
+    if (conf.wantLook && !conf.look) { conf.look = conf.wantLook; for (const { engine } of cams) engine.look = conf.look; }
+    report();
+  };
+  const fromHelper = {
+    ready() { ai = 'learning'; report(); },
+    failed(m) { ai = 'failed'; console.warn('[Poof] person detector:', m.error); report(); },
+    'signs-failed': m => console.warn('[Poof] hand signs:', m.error),
+    'fill-failed': m => console.warn('[Poof] room fill:', m.error),
+    plate: showRoom,
+    moved() { if (mode === 'here') { ai = 'learning'; seen = 0; report(); } },
+    person(m) {
+      if (m.id === lane.see.id) lane.see.id = 0;
+      if (m.error) return console.warn('[Poof] helper:', m.error);
+      for (const { engine } of cams) engine.setPerson({ data: m.mask, w: m.w, h: m.h });
+    },
+    seen(m) { const s = Math.round(m.seen * 100); if (s !== seen) { seen = s; report(); } },
+    signs(m) { if (m.id === lane.hand.id) lane.hand.id = 0; watchSigns(m.signs); },
+  };
+
+  /** A sign counts only when it is held for a moment, then released before the next one. */
+  function watchSigns(names) {
+    const now = performance.now(), on = conf.sign && names.includes(conf.sign);
+    if (on) {
+      sign.last = now;
+      if (!sign.armed || (mode !== 'here' && mode !== 'gone')) return;
+      if (!sign.hits++) sign.since = now;
+      if (sign.hits >= 3 && now - sign.since > 600) { sign.armed = false; sign.hits = 0; post({ type: 'sign' }); }
+    } else if (now - sign.last > 450) { sign.hits = 0; sign.armed = true; }
+  }
+
+  /** Send the helper only what it needs right now. */
+  function feed(cam, frame, w, h) {
+    if (!port || ai === 'failed' || ai === 'loading' || cam !== [...cams].at(-1)) return;
+    const now = performance.now(), { state, look } = cam.engine;
+    const free = l => !l.id || now - l.at > 5000;
+    const shrink = width => { const c = frame.clone(), W = Math.min(w, width); return createImageBitmap(c, { resizeWidth: W, resizeHeight: Math.round(W * h / w) }).finally(() => c.close()); };
+    const send = (l, pictures) => {
+      const id = l.id = ++frameId; l.at = now;
+      Promise.all(Object.values(pictures)).then(list => {
+        const msg = { id }; Object.keys(pictures).forEach((k, i) => { msg[k] = list[i]; });
+        if (msg.small && wantReset) { msg.reset = true; wantReset = false; }
+        port.postMessage(msg, list);
+      }).catch(() => { if (l.id === id) l.id = 0; });
+    };
+    const learn = state === 'here' && now - lastLearn > (ai === 'learning' ? 180 : quality === 'rough' ? 600 : 1500);
+    if ((learn || state === 'leaving' || state === 'arriving' || state === 'here' && look) && free(lane.see)) {
+      if (learn) lastLearn = now;
+      send(lane.see, learn ? { small: shrink(512), big: shrink(1280) } : { small: shrink(512) });
+    }
+    if (conf.sign && state !== 'leaving' && ai === 'ready' && now - lastSigns > (sign.hits || !sign.armed ? 120 : 300) && free(lane.hand)) { lastSigns = now; send(lane.hand, { hand: shrink(640) }); }
+  }
 
   // ---- talk to the panel -------------------------------------------------
   const post = msg => document.dispatchEvent(new CustomEvent('poof:to-panel', { detail: JSON.stringify(msg) }));
@@ -16,11 +86,11 @@
   const report = () => {
     const live = [...cams];
     post({
-      type: 'state', catalog, mode, saving, error, plateTime, cams: live.length,
+      type: 'state', catalog, ai, seen, quality, mode, saving, error, plateTime, cams: live.length,
       hasPlate: !!plate && live.every(c => !c.w || c.engine.plateFits(c.w, c.h)),
       // Almost nothing differed from the saved room: the photo probably has the person in it.
-      inPhoto: mode === 'gone' && !!plate && live.some(c => c.engine.plateFits(c.w, c.h) && c.engine.seen < 0.05),
-      stale: live.some(c => c.engine.coverage > 0.8),
+      inPhoto: ai === 'failed' && mode === 'gone' && !!plate && live.some(c => c.engine.plateFits(c.w, c.h) && c.engine.seen < 0.05),
+      stale: ai === 'failed' && live.some(c => c.engine.coverage > 0.8),
     });
   };
   const fail = e => { const m = String(e?.message || e).slice(0, 200); if (m !== error) { error = m; console.warn('[Poof]', e); report(); } };
@@ -83,6 +153,7 @@
       cam.w = w; cam.h = h;
       engine.observe(frame, w, h);
       if (sized) report();
+      feed(cam, frame, w, h);
       if (engine.needCheck && engine.state === 'here') { // compare a new room photo with the live view
         engine.needCheck = false;
         try { engine.render(frame, w, h); } catch (e) { fail(e); }
@@ -148,8 +219,11 @@
 
   const commands = {
     hello() {},
-    settings({ effect, look, calm }) {
-      conf.effect = effect; conf.look = plate ? look || null : null; conf.calm = !!calm;
+    noHelper() { if (ai === 'loading') ai = 'failed'; },
+    relearn() { wantReset = true; lastLearn = 0; seen = 0; if (ai === 'ready') ai = 'learning'; },
+    settings({ effect, look, calm, sign: name }) {
+      if (name !== conf.sign) { conf.sign = name || ''; sign.hits = 0; }
+      conf.effect = effect; conf.look = plate ? look || null : null; conf.wantLook = look || null; conf.calm = !!calm;
       for (const { engine } of cams) {
         engine.look = conf.look; engine.calm = conf.calm;
         try { engine.prepare(effect); if (conf.look) engine.prepare(conf.look); } catch (e) { fail(e); }
@@ -189,7 +263,7 @@
       setPlate(c); plateTime = time;
     },
     clearPlate() {
-      plate = null; plateTime = 0; conf.look = null;
+      plate = null; plateTime = 0; conf.look = conf.wantLook = null;
       for (const { engine } of cams) { engine.clearPlate(); engine.coverage = 0; }
     },
   };
@@ -197,6 +271,7 @@
     let msg; try { msg = JSON.parse(e.detail); } catch { return; }
     if (!Object.hasOwn(commands, msg?.cmd)) return;
     try { await commands[msg.cmd](msg); } catch (err) { fail(err); }
+    if (waiting && (mode === 'here' || mode === 'gone')) { const m = waiting; waiting = null; showRoom(m); }
     report();
   });
 })();

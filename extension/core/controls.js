@@ -1,7 +1,8 @@
 /* Poof: the controls, used by the meeting panel and the studio. */
 (() => {
   const Sound = globalThis.PoofSound;
-  const DEFAULTS = { effect: 'teleport', look: '', delay: 0, after: 'stay', sound: true, calm: true };
+  const DEFAULTS = { effect: 'teleport', look: '', delay: 0, after: 'stay', sound: true, calm: true, sign: 'Victory' };
+  const SIGNS = [['', 'Off'], ['Victory', 'Peace sign'], ['Thumb_Up', 'Thumbs up'], ['Closed_Fist', 'Fist'], ['Open_Palm', 'Open palm'], ['Pointing_Up', 'Finger up'], ['ILoveYou', 'I love you sign']];
   const SEEN = { crt: 'Others see a black screen.', badnet: 'Others see a frozen, blocky picture of you.' };
 
   const CSS = `
@@ -84,10 +85,10 @@ input[type=checkbox]{width:18px;height:18px;accent-color:var(--accent)}
 
   function create(target, FX, { floating = false, hangup = null, onToggle = () => {} } = {}) {
     let conf = { ...DEFAULTS }, state = { mode: 'here', cams: 0, hasPlate: false }, last = conf.effect;
-    let count = null, note = '', sentPlate = false, wasLeaving = false, ready = false;
+    let count = null, note = '', sentPlate = false, photoSaved = null, wasLeaving = false, ready = false, helper = false;
 
     const send = msg => document.dispatchEvent(new CustomEvent('poof:to-page', { detail: JSON.stringify(msg) }));
-    const push = () => send({ cmd: 'settings', effect: conf.effect === 'random' ? last : conf.effect, look: conf.look, calm: conf.calm });
+    const push = () => send({ cmd: 'settings', effect: conf.effect === 'random' ? last : conf.effect, look: conf.look, calm: conf.calm, sign: conf.sign });
     const save = patch => { conf = { ...conf, ...patch }; chrome.storage.local.set({ settings: conf }); push(); paint(); };
 
     // ---- build ----
@@ -105,6 +106,7 @@ input[type=checkbox]{width:18px;height:18px;accent-color:var(--accent)}
       return { s, row: el('label', {}, label, s) };
     };
     const look = pick('Look', 'look', [['', 'None'], ...FX.looks.map(l => [l.id, l.name])]);
+    const sign = pick('Hand sign', 'sign', SIGNS);
     const delay = pick('Start after', 'delay', [[0, 'Right away'], [3, '3 seconds'], [10, '10 seconds'], [60, '1 minute']]);
     const after = pick('Afterwards', 'after', [['stay', 'Stay hidden'], ['leave', 'Leave the call']]);
     const check = (label, key) => { const c = el('input', { type: 'checkbox', onchange: () => save({ [key]: c.checked }) }); return { c, row: el('label', {}, label, c) }; };
@@ -112,7 +114,9 @@ input[type=checkbox]{width:18px;height:18px;accent-color:var(--accent)}
 
     const roomText = el('p'), roomSave = el('button', { type: 'button', class: 'plain', onclick: () => saveRoom() });
     const roomClear = el('button', { type: 'button', class: 'text', onclick: () => { chrome.storage.local.remove('plate'); send({ cmd: 'clearPlate' }); save({ look: '' }); } }, 'Delete photo');
-    const room = el('div', { class: 'room' }, roomText, el('div', { class: 'row' }, roomSave, roomClear));
+    const relearn = el('button', { type: 'button', class: 'text', onclick: () => send({ cmd: 'relearn' }) }, 'Learn again');
+    const photo = el('div', { class: 'row' }, roomSave, roomClear);
+    const room = el('div', { class: 'room' }, roomText, photo, el('div', { class: 'row' }, relearn));
     const go = el('button', { type: 'button', class: 'go', onclick: () => toggleVanish() });
     const status = el('p', { class: 'status', role: 'status' });
     const header = el('header', {}, mark(), el('span', { class: 'name' }, 'Poof'),
@@ -122,7 +126,7 @@ input[type=checkbox]{width:18px;height:18px;accent-color:var(--accent)}
     const pill = el('button', { type: 'button', class: 'pill', title: 'Open Poof', onclick: () => { if (!pill.dataset.moved) onToggle(true); } }, mark(), pillText);
     const root = el('div', { class: `poof ${floating ? 'floating' : 'docked'}` }, pill,
       el('section', { class: 'card', 'aria-label': 'Poof webcam effects' }, header,
-        el('div', { class: 'body' }, room, group, el('div', { class: 'set' }, look.row, delay.row, ...(hangup ? [after.row] : []), sound.row, calm.row)),
+        el('div', { class: 'body' }, room, group, el('div', { class: 'set' }, sign.row, look.row, delay.row, ...(hangup ? [after.row] : []), sound.row, calm.row)),
         el('div', { class: 'foot' }, go, status)));
     root.dataset.open = true;
     const sheet = new CSSStyleSheet(); sheet.replaceSync(CSS);
@@ -132,16 +136,25 @@ input[type=checkbox]{width:18px;height:18px;accent-color:var(--accent)}
 
     // ---- paint ----
     const paint = () => {
-      const { mode, cams, hasPlate, saving, stale, inPhoto, error, plateTime } = state;
+      const { mode, cams, hasPlate, saving, stale, inPhoto, ai, seen, quality, error, plateTime } = state;
       const live = cams > 0, here = mode === 'here', busy = !!count || saving;
       for (const b of fx) {
         const on = b.dataset.id === conf.effect;
         b.setAttribute('aria-checked', on); b.tabIndex = on ? 0 : -1; b.disabled = !here || !!count;
       }
+      const learning = ai === 'loading' || ai === 'learning', smart = learning || ai === 'ready';
+      sign.s.value = smart ? conf.sign : ''; sign.s.disabled = !smart;
       look.s.value = hasPlate ? conf.look : ''; look.s.disabled = !hasPlate;
       delay.s.value = conf.delay; after.s.value = conf.after; sound.c.checked = conf.sound; calm.c.checked = conf.calm;
 
-      roomText.textContent = count?.kind === 'room' ? 'Step fully out of the picture now.'
+      photo.hidden = smart || !live; relearn.hidden = ai !== 'ready' || !here || !live; relearn.parentNode.hidden = relearn.hidden;
+      if (smart || !live) roomText.textContent = !live ? 'Poof learns your room by itself once your camera is on.'
+        : ai === 'loading' ? 'Starting the person detector…'
+        : ai === 'learning' ? 'Learning your room. Sit as you normally do…'
+        : quality === 'real' ? 'Your whole room is learned, so your exit will be clean.'
+        : quality === 'rough' ? 'Ready. AI is still drawing the part behind you, which takes up to a minute, for a cleaner exit.'
+        : `Ready. ${seen}% of your room is real and AI drew the rest. For a perfect exit, step out of view for 3 seconds once.`;
+      else roomText.textContent = count?.kind === 'room' ? 'Step fully out of the picture now.'
         : !hasPlate ? 'First, save a photo of your room without you in it. Effects use it to fill the space you leave.'
         : stale ? 'Your room looks different from the saved photo. Take a new one.'
         : `Empty room saved ${ago(plateTime)}. If you move the camera, take a new photo.`;
@@ -150,7 +163,9 @@ input[type=checkbox]{width:18px;height:18px;accent-color:var(--accent)}
       roomClear.hidden = !hasPlate || busy;
 
       go.textContent = count?.kind === 'vanish' ? `Vanishing in ${count.left}. Cancel` : { here: 'Vanish', leaving: 'Vanishing…', gone: 'Come back', arriving: 'Coming back…' }[mode];
-      go.disabled = !live && here || mode === 'leaving' || mode === 'arriving' || saving || count?.kind === 'room';
+      const wait4room = here && live && learning && !SEEN[conf.effect];
+      if (wait4room && !count) go.textContent = 'Learning your room…';
+      go.disabled = wait4room || !live && here || mode === 'leaving' || mode === 'arriving' || saving || count?.kind === 'room';
       pillText.textContent = here ? 'Poof' : 'Poof: hidden';
 
       const hidden = mode === 'gone', exposed = hidden && inPhoto && !SEEN[last];
@@ -158,7 +173,7 @@ input[type=checkbox]{width:18px;height:18px;accent-color:var(--accent)}
       status.textContent = error ? `Something went wrong: ${error}`
         : exposed ? 'You may still be visible: the saved room photo looks like it has you in it. Come back, then retake it.'
         : hidden ? `${SEEN[last] || (hasPlate ? 'Others see your empty room.' : 'Others see a blurred background.')} ${note || 'Your mic is still on.'}`
-        : !live ? 'Turn your camera on to start.' : note || 'Shortcut: Alt + Shift + V';
+        : !live ? 'Turn your camera on to start.' : note || (smart && conf.sign ? `Hand sign: ${SIGNS.find(s => s[0] === conf.sign)[1].toLowerCase()}, held for a second. Shortcut: Alt + Shift + V.` : 'Shortcut: Alt + Shift + V');
     };
 
     // ---- actions ----
@@ -183,7 +198,7 @@ input[type=checkbox]{width:18px;height:18px;accent-color:var(--accent)}
     async function toggleVanish() {
       note = '';
       if (count?.kind === 'vanish') { count = null; return paint(); }
-      if (count || !state.cams && state.mode === 'here') return;
+      if (count || go.disabled && state.mode === 'here' || !state.cams && state.mode === 'here') return;
       if (state.mode === 'gone') { if (conf.sound) Sound.play(FX.effects.find(e => e.id === last)?.sound); return send({ cmd: 'back' }); }
       if (state.mode !== 'here') return;
       if (conf.delay && !(await countdown('vanish', conf.delay))) return;
@@ -200,7 +215,23 @@ input[type=checkbox]{width:18px;height:18px;accent-color:var(--accent)}
       return plate;
     });
 
+    /** The helper lives in the extension's own hidden frame; the camera hook gets a private line to it. */
+    const startHelper = () => {
+      const frame = el('iframe', { title: 'Poof helper', tabIndex: -1 });
+      frame.setAttribute('aria-hidden', 'true');
+      frame.style.cssText = 'position:fixed;left:0;top:0;width:1px;height:1px;border:0;opacity:0;pointer-events:none';
+      const line = new MessageChannel();
+      frame.addEventListener('load', () => {
+        frame.contentWindow.postMessage({ poof: 'ai-port' }, new URL(chrome.runtime.getURL('')).origin, [line.port1]);
+        window.postMessage({ poof: 'ai-port' }, location.origin, [line.port2]);
+      }, { once: true });
+      frame.src = chrome.runtime.getURL('ai/index.html');
+      document.documentElement.append(frame);
+      setTimeout(() => send({ cmd: 'noHelper' }), 40000); // still loading by then: fall back to the room photo
+    };
+
     function receive(msg) {
+      if (msg.type === 'sign') return void toggleVanish();
       if (msg.type === 'plate') {
         if (typeof msg.url !== 'string' || !msg.url.startsWith('data:image/jpeg;base64,') || msg.url.length > 4e6) return;
         chrome.storage.local.set({ plate: { url: msg.url, time: msg.time } }).catch(() => {});
@@ -212,9 +243,13 @@ input[type=checkbox]{width:18px;height:18px;accent-color:var(--accent)}
       state = msg;
       if (first) start.then(plate => { // the saved room is only handed over once a camera is live
         push();
-        if (plate && !sentPlate && !state.hasPlate) send({ cmd: 'setPlate', url: plate.url, time: plate.time });
-        sentPlate = true; if (state.hasPlate || plate) setTimeout(push, 300);
+        if (!helper) { helper = true; startHelper(); }
+        photoSaved = plate;
       });
+      if (msg.ai === 'failed' && photoSaved && !sentPlate) { // no detector on this computer: use the saved photo
+        sentPlate = true;
+        if (!msg.hasPlate) { send({ cmd: 'setPlate', url: photoSaved.url, time: photoSaved.time }); setTimeout(push, 300); }
+      }
       if (msg.mode === 'gone' && wasLeaving && hangup && conf.after === 'leave') {
         if (hangup()) send({ cmd: 'left' });
         else note = 'I couldn’t find the Leave button, so press it yourself. Your mic is still on.';

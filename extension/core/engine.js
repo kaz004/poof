@@ -22,6 +22,15 @@ void main(){
   s*=.25;
   o=vec4(ss(.045,.13,length(s.yz)*2.3+abs(s.x)*.75));
 }`;
+  // Person mask from the detector: sharpen its soft 256px edges along the edges in the picture.
+  const PERSON_FS = FX.HEAD + `uniform sampler2D uX;
+void main(){
+  vec3 c=F(uv); float s=0., w=0.; vec2 e=2.2/vec2(textureSize(uX,0));
+  for(int y=-2;y<=2;y++) for(int x=-2;x<=2;x++){
+    vec2 k=vec2(x,y)*.5*e; vec3 d=F(uv+k)-c;
+    float a=exp(-dot(d,d)*60.-float(x*x+y*y)*.12); s+=a*textureLod(uX,uv+k,0.).r; w+=a; }
+  o=vec4(ss(.22,.62,s/w));
+}`;
   const BLUR_FS = FX.HEAD + `uniform sampler2D uX; uniform vec2 uDir; uniform float uFinal;
 void main(){
   float s=0., w=0.;
@@ -29,7 +38,7 @@ void main(){
   s/=w; o=vec4(uFinal>.5?ss(.3,.56,s):s);
 }`;
   const COPY_FS = FX.HEAD + `uniform sampler2D uX; void main(){ o=textureLod(uX,uv,0.); }`;
-  const MW = 256, MH = 144, BW = 32, BH = 18, GRID = 224 * 126;
+  const MW = 512, MH = 288, BW = 32, BH = 18, GRID = 224 * 126;
 
   class PoofEngine {
     constructor(canvas) {
@@ -41,6 +50,8 @@ void main(){
       this.anim = null;
       this.box = [0.5, 0.6, 0.25, 0.4];
       this.boxFresh = false;
+      this.person = null;            // latest mask from the detector: { data, w, h }
+      this.personDirty = false;
       this.plate = null;             // canvas with the empty background
       this.plateDirty = false;
       this.capture = null;
@@ -76,7 +87,8 @@ void main(){
         gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0);
         return { t, f, w, h };
       };
-      this.tex = { F: tex(1, 1), P: tex(1, 1), S: tex(1, 1) };
+      this.tex = { F: tex(1, 1), P: tex(1, 1), S: tex(1, 1), X: tex(1, 1) };
+      this.personDirty = !!this.person;
       this.mask = target(MW, MH);
       this.tmp = target(MW, MH);
       this.tiny = target(BW, BH);
@@ -108,7 +120,7 @@ void main(){
       const gl = this.gl;
       // Drawing once into a tiny target makes the graphics driver finish its own compile too.
       const warm = (p, points) => { this.use(p); this.draw(this.tiny); if (points) gl.drawArrays(gl.POINTS, 0, 64); };
-      this.program('diff', QUAD_VS, DIFF_FS); this.program('blur', QUAD_VS, BLUR_FS); this.program('copy', QUAD_VS, COPY_FS);
+      this.program('diff', QUAD_VS, DIFF_FS); this.program('person', QUAD_VS, PERSON_FS); this.program('blur', QUAD_VS, BLUR_FS); this.program('copy', QUAD_VS, COPY_FS);
       const e = FX.effects.find(x => x.id === id), l = FX.looks.find(x => x.id === id);
       if (l) warm(this.program('look:' + l.id, QUAD_VS, FX.source(l)));
       if (!e) return;
@@ -181,8 +193,10 @@ void main(){
       return c.promise;
     }
 
-    setPlate(canvas) {
-      this.plate = canvas; this.plateDirty = true; this.boxFresh = false;
+    setPlate(canvas, update = false) {
+      this.plate = canvas; this.plateDirty = true;
+      if (update && this.gain) return; // a better version of the same room
+      this.boxFresh = false;
       this.gain = [1, 1, 1]; this.needCheck = true;
     }
 
@@ -210,6 +224,8 @@ void main(){
     }
 
     reset() { if (this.anim) this.finish(); this.state = 'here'; this.look = null; }
+
+    setPerson(mask) { this.person = mask; this.personDirty = true; }
 
     /** Shrink a texture to 32x18 and read it back. */
     sample(tex) {
@@ -281,7 +297,16 @@ void main(){
       const u = { uFlip: 0, uGain: this.gain, uT: t, uTime: (now - this.t0) / 1000 % 1000, uSeed: this.seed || 1, uCalm: this.calm ? 1 : 0, uRes: [w, h], uBox: this.box, uHas: has ? 1 : 0 };
 
       // person mask
-      this.use(this.program('diff', QUAD_VS, DIFF_FS), u); this.draw(this.tmp);
+      if (this.person) {
+        if (this.personDirty) {
+          const { data, w: pw, h: ph } = this.person;
+          gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, this.tex.X); gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+          gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, pw, ph, 0, gl.RED, gl.UNSIGNED_BYTE, data);
+          this.personDirty = false;
+        }
+        this.use(this.program('person', QUAD_VS, PERSON_FS), u, this.tex.X);
+      } else this.use(this.program('diff', QUAD_VS, DIFF_FS), u);
+      this.draw(this.tmp);
       const blur = this.program('blur', QUAD_VS, BLUR_FS);
       this.use(blur, { uFlip: 0, uDir: [1.2 / MW, 0], uFinal: 0 }, this.tmp.t); this.draw(this.mask);
       this.use(this.program('copy', QUAD_VS, COPY_FS), { uFlip: 0 }, this.mask.t); this.draw(this.tmp);
